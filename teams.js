@@ -18,7 +18,8 @@
     // geschrieben und ist endgültig aus dem LocalStorage entfernt.
     APP.storage.migrate("lastViewedManager", "lastViewedManager");
 
-    const db = APP.getDb();
+    // Oeffentliche Lese-Instanz (ohne Auth-Kopplung, siehe APP.getPublicDb).
+    const db = APP.getPublicDb();
 
     document.title = `${PAGE_TITLE_PREFIX} - Teams`;
 

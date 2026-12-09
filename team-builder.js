@@ -2011,7 +2011,8 @@
         builderPointsLoading = true;
         try {
             const bundle = await DreamTeamCache.loadBundle({
-                db,
+                // Oeffentliche Lese-Instanz (ohne Auth-Kopplung, siehe APP.getPublicDb).
+                db: APP.getPublicDb(),
                 year: TOURNAMENT_YEAR,
                 allowEmptyPoints: true,
                 allowEmptyFixtures: true,

@@ -136,6 +136,10 @@ function makeDb(state = {}) {
   const docs = state.docs || {};
   const failures = state.failures || {};
   const delays = state.delays || {};
+  // Reads, die nie antworten (weder Daten noch Fehler) – so verhaelt sich
+  // Firestore, wenn Firebase Auth in einem klemmenden IndexedDB haengt.
+  const hangs = state.hangs || {};
+  const never = () => new Promise(() => {});
 
   function docKey(collection, id) {
     return `${collection}/${id}`;
@@ -151,6 +155,7 @@ function makeDb(state = {}) {
               const key = docKey(name, id);
               reads.docs[key] = (reads.docs[key] || 0) + 1;
               if (failures.docs && failures.docs[key]) throw failures.docs[key];
+              if (hangs.docs && hangs.docs[key]) return never();
               await delay(delays.docs && delays.docs[key]);
               return docSnap(docs[key]);
             }
@@ -159,6 +164,7 @@ function makeDb(state = {}) {
         async get() {
           reads.collections[name] = (reads.collections[name] || 0) + 1;
           if (failures.collections && failures.collections[name]) throw failures.collections[name];
+          if (hangs.collections && hangs.collections[name]) return never();
           await delay(delays.collections && delays.collections[name]);
           return collectionSnap(collections[name]);
         }
@@ -339,6 +345,56 @@ async function testOfflineOldCacheIsStaleOnly() {
   assert.equal(result.data.points.p1.totalPoints, 9);
 }
 
+// Haengt der Meta-Read ohne Antwort, darf loadBundle nicht ewig warten:
+// ohne lokalen Stand muss nach dem Timeout ein Fehler kommen (die Seite
+// zeigt dann ihren Fehlerhinweis statt endlos "noch nicht bestaetigt").
+async function testHangingMetaReadTimesOut() {
+  const windowObj = makeWindow(storageWithMarker());
+  const db = makeDb({ hangs: { docs: { 'app_meta/turnier_wm2026': true } } });
+
+  const started = Date.now();
+  await assert.rejects(
+    windowObj.DreamTeamCache.loadBundle(baseOptions(windowObj, db, { serverReadTimeoutMs: 50 })),
+    /Server-Meta nicht verfuegbar/
+  );
+  assert.ok(Date.now() - started < 2000, 'Timeout muss greifen, nicht ewig warten');
+}
+
+// Mit lokalem Stand faellt ein haengender Meta-Read auf den Offline-Stand
+// zurueck (als veraltet markiert, nicht als serververifiziert).
+async function testHangingMetaReadFallsBackToLocalCache() {
+  const localStorage = storageWithMarker({
+    [`${BASE}_meta`]: metaEnvelope(meta10),
+    [`${BASE}_teams`]: envelope(validTeams, meta10),
+    [`${BASE}_points`]: envelope(points10, meta10),
+    [`${BASE}_fixtures`]: envelope(fixtures10, meta10)
+  });
+  const windowObj = makeWindow(localStorage);
+  const db = makeDb({ hangs: { docs: { 'app_meta/turnier_wm2026': true } } });
+
+  const result = await windowObj.DreamTeamCache.loadBundle(
+    baseOptions(windowObj, db, { serverReadTimeoutMs: 50 })
+  );
+  assert.equal(result.info.offlineFallback, true);
+  assert.equal(result.info.verifiedFromServer, false);
+  assert.equal(result.data.points.p1.totalPoints, 10);
+}
+
+// Haengt ein Dataset-Read (hier: Teams), endet der Load mit einem
+// deadline-exceeded-Fehler statt im Leerlauf.
+async function testHangingCollectionReadRejects() {
+  const windowObj = makeWindow(storageWithMarker());
+  const db = makeDb({
+    docs: { 'app_meta/turnier_wm2026': meta10 },
+    hangs: { collections: { 'Teams WM 2026': true } }
+  });
+
+  await assert.rejects(
+    windowObj.DreamTeamCache.loadBundle(baseOptions(windowObj, db, { serverReadTimeoutMs: 50 })),
+    (err) => err && err.code === 'deadline-exceeded'
+  );
+}
+
 // Baut ein Sandbox-window mit frei wählbarer APP_CONFIG (für Turniere, die
 // nicht dem wm2026-Default von makeWindow entsprechen, z. B. eine Vorschau).
 function makeWindowWithApp(localStorage, appConfig) {
@@ -467,7 +523,10 @@ const tests = [
   ['equal meta with missing envelope still refreshes', testEqualMetaWithMissingEnvelopeStillRefreshes],
   ['bad fixture bundle falls back to collection', testBadFixtureBundleFallsBackToCollection],
   ['older parallel refresh does not overwrite newer', testOlderParallelRefreshDoesNotOverwriteNewer],
-  ['offline old cache is stale only', testOfflineOldCacheIsStaleOnly]
+  ['offline old cache is stale only', testOfflineOldCacheIsStaleOnly],
+  ['hanging meta read times out', testHangingMetaReadTimesOut],
+  ['hanging meta read falls back to local cache', testHangingMetaReadFallsBackToLocalCache],
+  ['hanging collection read rejects', testHangingCollectionReadRejects]
 ];
 
 (async () => {

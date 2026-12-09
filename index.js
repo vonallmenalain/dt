@@ -8817,7 +8817,9 @@
 
         try {
             const CACHE_OPTS = {
-                db: APP.getDb(),
+                // Oeffentliche Lese-Instanz: laedt auch, wenn Firebase Auth
+                // (IndexedDB) auf dem Geraet klemmt – siehe APP.getPublicDb.
+                db: APP.getPublicDb(),
                 year: APP.year,
                 // Vor Turnierstart liegen noch keine Spieler-Punkte vor
                 // (z. B. WM 2026 vor dem Eröffnungsspiel). Die Kacheln

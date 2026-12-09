@@ -82,6 +82,8 @@
         // pointsVersion oder teamsVersion erhöht.
         sessionMetaTtlMs: 30 * 1000,
         resumeRefreshMinIntervalMs: 30 * 1000,
+        // Obergrenze pro Server-Read (siehe withServerReadTimeout).
+        serverReadTimeoutMs: 30 * 1000,
         postStartEmptyGraceMs: 4 * 60 * 60 * 1000,
         minFixtureCount: null,
         allowEmptyTeams: true,
@@ -112,12 +114,47 @@
         return !!(snap && snap.metadata && snap.metadata.fromCache);
     }
 
-    function getDocFromServer(ref) {
-        return ref.get({ source: 'server' });
+    /* Obergrenze fuer einen einzelnen Server-Read. Bei normalem Offline
+     * meldet Firestore selbst nach ~10 s einen Fehler. Haengt der Client
+     * aber intern (z. B. weil Firebase Auth auf einem iPhone in einem
+     * klemmenden IndexedDB feststeckt und Firestore so lange keine
+     * Requests abschickt), kaeme sonst NIE eine Antwort – die Seite bliebe
+     * ohne Fehlermeldung im Wartezustand. Nach Ablauf gibt es einen
+     * normalen Fehler; die Seiten zeigen dann ihren Fehler-/Offline-Hinweis,
+     * und der Meta-Listener bzw. der naechste Fokus-Refresh versucht es
+     * erneut. Grosszuegig bemessen (DEFAULTS.serverReadTimeoutMs), damit
+     * langsames Mobilfunknetz nicht faelschlich als Fehler gilt. */
+    function resolveServerReadTimeoutMs(cfg) {
+        const value = cfg && cfg.serverReadTimeoutMs;
+        return typeof value === 'number' && Number.isFinite(value) && value > 0
+            ? value
+            : DEFAULTS.serverReadTimeoutMs;
     }
 
-    function getCollectionFromServer(ref) {
-        return ref.get({ source: 'server' });
+    function withServerReadTimeout(promise, cfg) {
+        const timeoutMs = resolveServerReadTimeoutMs(cfg);
+        let timerId = null;
+        const timeout = new Promise((resolve, reject) => {
+            timerId = setTimeout(() => {
+                const label = timeoutMs >= 1000
+                    ? `${Math.round(timeoutMs / 1000)} s`
+                    : `${timeoutMs} ms`;
+                const err = new Error(
+                    `DreamTeamCache: Server hat nach ${label} nicht geantwortet.`
+                );
+                err.code = 'deadline-exceeded';
+                reject(err);
+            }, timeoutMs);
+        });
+        return Promise.race([promise, timeout]).finally(() => clearTimeout(timerId));
+    }
+
+    function getDocFromServer(ref, cfg) {
+        return withServerReadTimeout(ref.get({ source: 'server' }), cfg);
+    }
+
+    function getCollectionFromServer(ref, cfg) {
+        return withServerReadTimeout(ref.get({ source: 'server' }), cfg);
     }
 
     function toNumberOrNull(value) {
@@ -898,7 +935,7 @@
 
     async function fetchMeta(cfg) {
         try {
-            const snap = await getDocFromServer(cfg.db.collection(cfg.metaCollection).doc(cfg.metaDocId));
+            const snap = await getDocFromServer(cfg.db.collection(cfg.metaCollection).doc(cfg.metaDocId), cfg);
 
             if (!snap.exists) {
                 log(cfg, 'Kein Meta-Dokument gefunden:', cfg.metaCollection, cfg.metaDocId);
@@ -951,7 +988,7 @@
     }
 
     async function fetchTeams(cfg) {
-        const snap = await getCollectionFromServer(cfg.db.collection(cfg.teamsCollection));
+        const snap = await getCollectionFromServer(cfg.db.collection(cfg.teamsCollection), cfg);
         const teams = [];
         snap.forEach((doc) => {
             teams.push(doc.data());
@@ -988,7 +1025,7 @@
         if (remoteMeta.pointsVersion === null || remoteMeta.pointsDeltaBaseVersion === null) return null;
 
         try {
-            const snap = await getDocFromServer(cfg.db.collection(cfg.pointsCacheCollection).doc(remoteMeta.pointsDeltaDocId));
+            const snap = await getDocFromServer(cfg.db.collection(cfg.pointsCacheCollection).doc(remoteMeta.pointsDeltaDocId), cfg);
             if (!snap.exists) {
                 log(cfg, 'Points-Delta fehlt, versuche Shards/Collection.');
                 return null;
@@ -1039,7 +1076,8 @@
                     getDocFromServer(
                         cfg.db
                             .collection(cfg.pointsCacheCollection)
-                            .doc(getPublicPointsShardDocId(index, cfg))
+                            .doc(getPublicPointsShardDocId(index, cfg)),
+                        cfg
                     )
                 ))
             );
@@ -1088,7 +1126,7 @@
         const shardedPoints = await fetchPointsShards(cfg, remoteMeta);
         if (shardedPoints) return shardedPoints;
 
-        const snap = await getCollectionFromServer(cfg.db.collection(cfg.pointsCollection));
+        const snap = await getCollectionFromServer(cfg.db.collection(cfg.pointsCollection), cfg);
         const points = {};
         snap.forEach((doc) => {
             points[doc.id] = doc.data();
@@ -1100,7 +1138,7 @@
         if (!cfg.fixturesBundleCollection || !cfg.fixturesBundleDocId) return null;
 
         try {
-            const snap = await getDocFromServer(cfg.db.collection(cfg.fixturesBundleCollection).doc(cfg.fixturesBundleDocId));
+            const snap = await getDocFromServer(cfg.db.collection(cfg.fixturesBundleCollection).doc(cfg.fixturesBundleDocId), cfg);
             if (!snap.exists) {
                 log(cfg, 'Fixture-Bundle fehlt, nutze Collection-Fallback.');
                 return null;
@@ -1149,7 +1187,7 @@
         }
 
         try {
-            const snap = await getCollectionFromServer(cfg.db.collection(cfg.fixturesCollection));
+            const snap = await getCollectionFromServer(cfg.db.collection(cfg.fixturesCollection), cfg);
             const fixtures = {};
             snap.forEach((doc) => {
                 fixtures[doc.id] = doc.data();
