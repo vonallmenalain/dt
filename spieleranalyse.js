@@ -124,7 +124,8 @@
     let lastFixtures = null;
 
     const CACHE_OPTIONS = {
-        db: APP.getDb(),
+        // Oeffentliche Lese-Instanz (ohne Auth-Kopplung, siehe APP.getPublicDb).
+        db: APP.getPublicDb(),
         year: TOURNAMENT_YEAR,
         allowEmptyPoints: true,
         allowEmptyFixtures: true,

@@ -2396,17 +2396,26 @@ const APP_CONFIG = (() => {
     return id;
   }
 
-  function getDb() {
+  /* Legt die Default-App ("[DEFAULT]") an, falls noch nicht geschehen.
+   * Bewusst per Name geprueft statt ueber `firebase.apps.length`: Die
+   * zusaetzliche Lese-App aus getPublicDb() zaehlt dort ebenfalls mit. */
+  function ensureDefaultFirebaseApp() {
     if (!window.firebase) {
       throw new Error("Firebase SDK ist noch nicht geladen.");
     }
 
-    if (!window.firebase.apps.length) {
+    const hasDefaultApp = (window.firebase.apps || [])
+      .some((app) => app && app.name === "[DEFAULT]");
+    if (!hasDefaultApp) {
       if (!hasFirebaseApiKey()) {
         throw new Error(MISSING_FIREBASE_KEY_MESSAGE);
       }
       window.firebase.initializeApp(firebaseConfig);
     }
+  }
+
+  function getDb() {
+    ensureDefaultFirebaseApp();
 
     const db = window.firebase.firestore();
 
@@ -2423,6 +2432,53 @@ const APP_CONFIG = (() => {
     }
 
     return db;
+  }
+
+  /* ─────────────────────────────────────────────────────────
+   * Firestore-Instanz NUR fuer oeffentliche Lesezugriffe (Meta, Teams,
+   * Punkte, Spiele – laut firestore.rules ohne Login lesbar).
+   *
+   * Warum eine eigene Firebase-App: Ist Firebase Auth auf einer App
+   * registriert, haelt Firestore derselben App seine komplette Arbeits-
+   * Queue an, bis Auth den ersten Login-Status gemeldet hat. Auth liest
+   * diesen Status aus IndexedDB – und `indexedDB.open()` haengt auf
+   * manchen iPhones (WebKit-Bug, oft erst nach Safari-Neustart/iPhone-
+   * Neustart weg) ohne je success/error zu feuern. Ergebnis: Jeder
+   * Firestore-Read haengt endlos, ohne Fehler, und die Startseite bleibt
+   * bei "Daten konnten noch nicht frisch vom Server bestaetigt werden."
+   * stehen – auch nach Neu laden.
+   *
+   * Auf dieser zweiten App wird Auth nie initialisiert; Firestore startet
+   * dort sofort unauthentifiziert. Oeffentliche Daten laden damit auch
+   * dann, wenn Auth/IndexedDB auf dem Geraet klemmt. Alles, was einen
+   * Login braucht (Team speichern, Tippgruppen, Admin), bleibt auf
+   * getDb().
+   * ───────────────────────────────────────────────────────── */
+  const PUBLIC_FIREBASE_APP_NAME = "dreamteam-public-read";
+  let publicDb = null;
+
+  function getPublicDb() {
+    if (publicDb) return publicDb;
+    // Die Default-App wie bisher mit anlegen: Seiten, die frueher beim
+    // Laden getDb() aufriefen, haben sie dadurch nebenbei initialisiert,
+    // und spaetere firebase.auth()-Aufrufe (admin.js, tippgruppen.js)
+    // verlassen sich darauf. Auth selbst startet dadurch NICHT.
+    ensureDefaultFirebaseApp();
+
+    try {
+      const existing = (window.firebase.apps || [])
+        .find((app) => app && app.name === PUBLIC_FIREBASE_APP_NAME);
+      const app = existing
+        || window.firebase.initializeApp(firebaseConfig, PUBLIC_FIREBASE_APP_NAME);
+      publicDb = window.firebase.firestore(app);
+    } catch (err) {
+      // Sollte die zweite App wider Erwarten nicht anlegbar sein, lieber
+      // ueber die normale Instanz lesen als gar nicht.
+      console.warn("[APP_CONFIG] Oeffentliche Firestore-Instanz nicht verfuegbar, nutze Standard-Instanz:", err);
+      return getDb();
+    }
+
+    return publicDb;
   }
 
   /* ─────────────────────────────────────────────────────────
@@ -3100,7 +3156,8 @@ const APP_CONFIG = (() => {
     },
 
     setActiveTournament,
-    getDb
+    getDb,
+    getPublicDb
   };
 })();
 

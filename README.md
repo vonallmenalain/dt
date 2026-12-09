@@ -685,6 +685,19 @@ beim nächsten Besuch automatisch über IndexedDB. Falls IndexedDB
 blockiert ist (Safari Private), fällt der Code transparent auf
 `SESSION`-Persistenz zurück.
 
+**IndexedDB hängt (iPhone):** Auf manchen iPhones antwortet
+`indexedDB.open()` gar nicht mehr (WebKit-Bug, weder Erfolg noch Fehler;
+oft erst nach Beenden von Safari bzw. iPhone-Neustart weg). Firebase Auth
+wird dann nie fertig – und Firestore *derselben* Firebase-App hält alle
+Requests an, bis Auth fertig ist. Deshalb lesen alle öffentlichen Daten
+(Meta, Teams, Punkte, Spiele über `DreamTeamCache`) über
+`APP_CONFIG.getPublicDb()`: eine zweite Firebase-App ohne Auth, die laut
+`firestore.rules` ohnehin nur öffentlich lesbare Dokumente liest. Was
+einen Login braucht (Team speichern, Tippgruppen, Admin), bleibt auf
+`APP_CONFIG.getDb()`. Zusätzlich bricht `cache.js` jeden Server-Read nach
+`serverReadTimeoutMs` (Default 30 s) mit einem Fehler ab, damit eine Seite
+nie stumm im Wartezustand hängen bleibt.
+
 ### Anti-Duplikat-Schutz (ein Team pro E-Mail)
 
 `saveOrUpdateTeam(payload)` schreibt `userEmailLower` mit. Vor jedem
